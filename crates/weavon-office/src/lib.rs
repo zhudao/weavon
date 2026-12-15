@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
+pub mod charts;
+pub mod edit;
 mod package;
 mod pptx;
 mod xlsx;

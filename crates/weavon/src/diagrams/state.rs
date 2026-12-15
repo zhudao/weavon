@@ -11,9 +11,9 @@ use super::graph::{
     BoxLayout, Direction, EdgeLabel, Limits, MAX_GROUP_DEPTH, MAX_GROUPS, check_label,
     compute_layout, draw_edge_label, place_edge_labels, rect_boundary, self_loop_points,
 };
-use super::svg::{
-    Anchor, FONT_SIZE, LINE_HEIGHT, Marker, NODE_FILL, STROKE, Stroke, Svg, text_width,
-};
+use super::source::strip_comment;
+use super::svg::{Anchor, FONT_SIZE, LINE_HEIGHT, Marker, Stroke, Svg, text_width};
+use super::theme::Theme;
 
 const MAX_DESCS_PER_STATE: usize = 16;
 const COMP_HEADER_H: f64 = 28.0;
@@ -69,6 +69,7 @@ impl StateScope {
 }
 
 struct StateDiagram {
+    title: Option<String>,
     scopes: Vec<StateScope>,
     total_nodes: usize,
     total_edges: usize,
@@ -78,6 +79,7 @@ struct StateDiagram {
 impl StateDiagram {
     fn new(limits: Limits) -> Self {
         Self {
+            title: None,
             scopes: vec![StateScope::new(Direction::TopBottom)],
             total_nodes: 0,
             total_edges: 0,
@@ -273,6 +275,7 @@ pub(crate) fn render_state(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
+    theme: &Theme,
 ) -> crate::StrResult<String> {
     let diagram = parse_state_body(body, limits)?;
 
@@ -310,7 +313,7 @@ pub(crate) fn render_state(
         }
     }
 
-    let mut svg = Svg::new(ids);
+    let mut svg = Svg::new(ids, *theme);
     let mut edge_labels = Vec::new();
     let mut node_boxes = Vec::new();
     draw_scope(
@@ -325,7 +328,7 @@ pub(crate) fn render_state(
     for ((x, y), label) in place_edge_labels(edge_labels, &node_boxes) {
         draw_edge_label(&mut svg, x, y, &label);
     }
-    svg.finish("State diagram")
+    svg.finish_titled("State diagram", diagram.title.as_deref())
 }
 
 fn parse_state_body(body: &[(usize, &str)], limits: Limits) -> crate::StrResult<StateDiagram> {
@@ -375,7 +378,15 @@ fn parse_state_body(body: &[(usize, &str)], limits: Limits) -> crate::StrResult<
                 }
                 continue;
             }
-            "title" | "accTitle" | "accDescr" | "classDef" | "class" | "style" => continue,
+            "title" => {
+                let title = line.strip_prefix("title").unwrap_or("").trim();
+                if !title.is_empty() {
+                    check_label(title).map_err(fail)?;
+                    diagram.title = Some(title.to_owned());
+                }
+                continue;
+            }
+            "accTitle" | "accDescr" | "classDef" | "class" | "style" => continue,
             word if word.eq_ignore_ascii_case("note") => {
                 if !line.contains(':') {
                     in_note = true;
@@ -570,6 +581,7 @@ fn draw_scope(
     edge_labels: &mut Vec<EdgeLabel>,
     node_boxes: &mut Vec<(f64, f64, f64, f64)>,
 ) {
+    let theme = svg.theme();
     let (Some(sl), Some(scope)) = (
         layouts.get(scope_idx).and_then(Option::as_ref),
         diagram.scopes.get(scope_idx),
@@ -594,17 +606,17 @@ fn draw_scope(
         }
         match node {
             NodeKind::Start => {
-                svg.circle(cx, cy, START_R, STROKE, STROKE);
+                svg.circle(cx, cy, START_R, theme.ink, theme.ink);
             }
             NodeKind::End => {
-                svg.circle(cx, cy, END_OUTER_R, "#ffffff", STROKE);
-                svg.circle(cx, cy, END_INNER_R, STROKE, STROKE);
+                svg.circle(cx, cy, END_OUTER_R, theme.background, theme.ink);
+                svg.circle(cx, cy, END_INNER_R, theme.ink, theme.ink);
             }
             NodeKind::Simple {
                 label,
                 descriptions,
             } => {
-                svg.rect(left, top, w, h, 10.0, NODE_FILL, false);
+                svg.rect(left, top, w, h, 10.0, theme.node_fill, false);
                 if descriptions.is_empty() {
                     svg.text(cx, cy, std::slice::from_ref(label), Anchor::Middle, true);
                 } else {
@@ -625,7 +637,7 @@ fn draw_scope(
                             desc,
                             Anchor::Start,
                             DESC_FONT,
-                            STROKE,
+                            theme.ink,
                             false,
                             false,
                         );
@@ -636,8 +648,8 @@ fn draw_scope(
                 label,
                 scope: child,
             } => {
-                svg.rect(left, top, w, h, 10.0, "#f8fafc", false);
-                svg.rect(left, top, w, COMP_HEADER_H, 10.0, NODE_FILL, false);
+                svg.rect(left, top, w, h, 10.0, theme.surface_alt, false);
+                svg.rect(left, top, w, COMP_HEADER_H, 10.0, theme.node_fill, false);
                 svg.line(
                     (left, top + COMP_HEADER_H),
                     (left + w, top + COMP_HEADER_H),
@@ -731,10 +743,6 @@ fn is_end_note(line: &str) -> bool {
     words.next().is_some_and(|w| w.eq_ignore_ascii_case("end"))
         && words.next().is_some_and(|w| w.eq_ignore_ascii_case("note"))
         && words.next().is_none()
-}
-
-fn strip_comment(line: &str) -> &str {
-    line.split_once("%%").map_or(line, |(head, _)| head)
 }
 
 fn unquote(text: &str) -> String {

@@ -11,46 +11,55 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod bwt;
+pub mod byte_source;
 pub mod cfb;
 pub mod compat;
 mod context;
 pub mod control;
 pub mod diagnostics;
+mod encoding;
 pub mod error;
 mod extensions;
 #[rustfmt::skip]
 mod extensions_data;
 mod format;
 mod format_id;
+mod json;
+pub mod locator;
 mod logging;
 pub mod memory;
 pub mod office_shadow;
 pub mod options;
+pub mod pack;
+pub mod revision;
 pub mod search_path;
 pub mod shared;
 pub mod sniff;
 pub mod spans;
+pub mod spine;
 
 pub use bwt::decompress_bwt;
 pub use compat::CompatMode;
 pub use context::{
     Accounts, AddressPolicy, CapabilityPolicy, CommonState, ConfiguredNativeHost, Context,
     ConversionLimits, DependencyLog, EntryAccess, FetchRequest, FetchResponse, GuardedNativeHost,
-    Host, LOCAL_SERVER_INPUT, LentHost, Limits, MediaBag, MediaItem, NativeHost, NetworkGuard,
-    NetworkPolicy, PathKind, PathTimes, PolicyHost, Principal, ProcessOutput, ProcessRequest,
-    PureHost, ReadDigest, RecordingHost, ScopedNativeHost, StandardStream, StartGuard,
-    StartRefusal, TemplateBody, Term, Timestamp, TranslationLoader, UnixAccounts, UnixEntry,
-    UnixGroup, WindowsAccount, WindowsAccounts, WindowsEntry, WindowsGrant, XmlMemory,
+    Host, LOCAL_SERVER_INPUT, LentHost, Limits, LocalResource, MediaBag, MediaItem, NativeHost,
+    NetworkGuard, NetworkPolicy, PathKind, PathTimes, PolicyHost, Principal, ProcessOutput,
+    ProcessRequest, PureHost, ReadDigest, RecordingHost, ScopedNativeHost, StandardStream,
+    StartGuard, StartRefusal, TemplateBody, Term, Timestamp, TranslationLoader, UnixAccounts,
+    UnixEntry, UnixGroup, WindowsAccount, WindowsAccounts, WindowsEntry, WindowsGrant, XmlMemory,
     canonicalize_real_path, check_address, effective_address_policy, find_on_absolute_path,
-    follow_redirects, is_safe_media_segment, open_regular_nofollow, read_real_file_limited,
-    read_regular_nofollow_file, resolve_redirect, resolve_resource_url, set_stream_writer,
-    write_real_media_file,
+    follow_redirects, invalid_scheme_message, is_safe_media_segment, local_resource,
+    open_regular_nofollow, read_real_file_limited, read_regular_nofollow_file, resolve_redirect,
+    resolve_resource_url, set_stream_writer, write_real_media_file,
 };
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{
-    Diagnostic, DiagnosticFormat, LabeledSpan, Paint, Severity, TerminalText, did_you_mean,
-    render_human, render_json, render_sarif, render_terminal, terminal_bytes, terminal_text,
+    Diagnostic, DiagnosticEntry, DiagnosticFix, DiagnosticFormat, FixKind, LabeledSpan, Paint,
+    Severity, TerminalText, did_you_mean, render_diagnostics_envelope, render_human, render_json,
+    render_sarif, render_terminal, terminal_bytes, terminal_text,
 };
+pub use encoding::{DecodeTextError, DecodedText, TextEncoding, decode_text};
 pub use error::{DEADLINE_MESSAGE, Error, Result, Uncaught};
 pub use extensions::{
     Extension, Extensions, FormatSpec, NATIVE_EXTENSIONS, default_extensions, format_extensions,

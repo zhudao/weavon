@@ -27,14 +27,17 @@ mod class;
 mod d2;
 mod dot;
 mod er;
+mod error;
 mod gantt;
 mod graph;
 mod mermaid;
 mod sequence;
+mod source;
 mod state;
 pub(crate) mod svg;
 #[cfg(test)]
 mod tests;
+mod theme;
 
 use std::collections::HashMap;
 
@@ -45,7 +48,7 @@ use weavon_core::{ByteSpan, Context, Diagnostic, FileId, FormatId, MediaItem, Re
 
 /// The version of the renderers. A change of the output changes this value,
 /// so old cache files do not match.
-pub const RENDERER_VERSION: &str = "weavon-diagrams-3";
+pub const RENDERER_VERSION: &str = "weavon-diagrams-13";
 
 /// The code block classes that name a diagram language.
 const CLASSES: &str = "mermaid dot graphviz d2 pikchr";
@@ -164,57 +167,48 @@ pub fn render_diagram_svg(
     let limits = graph::Limits::new(options.max_nodes, options.max_edges);
     let key = cache_key(kind, source, options);
     let ids = key.get(..8).unwrap_or(&key);
+    let theme = match kind {
+        "mermaid" => theme::Theme::mermaid_default(),
+        _ => theme::Theme::weavon_default(),
+    };
     match kind {
-        "mermaid" => Ok(render_mermaid(source, limits, ids)?),
+        "mermaid" => Ok(render_mermaid(source, limits, ids, &theme)?),
         "dot" | "graphviz" => {
             let graph = dot::parse_dot(source, limits)?;
-            Ok(graph::render(&graph, "Graphviz diagram", ids)?)
+            Ok(graph::render(&graph, "Graphviz diagram", ids, &theme)?)
         }
         "d2" => {
             let graph = d2::parse_d2(source, limits)?;
-            Ok(graph::render(&graph, "D2 diagram", ids)?)
+            Ok(graph::render(&graph, "D2 diagram", ids, &theme)?)
         }
         other => Err(format!("the diagram language '{other}' is not supported")),
     }
 }
 
 /// Renders a Mermaid diagram: flowchart, sequence, ER, class, state, or Gantt.
-fn render_mermaid(source: &str, limits: graph::Limits, ids: &str) -> crate::StrResult<String> {
-    let mut lines: Vec<(usize, &str)> = Vec::new();
-    let mut in_front_matter = false;
-    for (index, line) in source.lines().enumerate() {
-        let trimmed = line.trim();
-        if index == 0 && trimmed == "---" {
-            in_front_matter = true;
-            continue;
-        }
-        if in_front_matter {
-            in_front_matter = trimmed != "---";
-            continue;
-        }
-        // `%%` starts a comment or a directive.
-        if trimmed.is_empty() || trimmed.starts_with("%%") {
-            continue;
-        }
-        lines.push((index + 1, trimmed));
-    }
-    let Some((&(header_line, header), body)) = lines.split_first() else {
-        return Err("the Mermaid diagram is empty".into());
-    };
-    let keyword = header
+fn render_mermaid(
+    source: &str,
+    limits: graph::Limits,
+    ids: &str,
+    theme: &theme::Theme,
+) -> crate::StrResult<String> {
+    let source = source::MermaidSource::parse(source)?;
+    let keyword = source
+        .header
         .split(|c: char| c.is_whitespace() || c == ';')
         .next()
         .unwrap_or_default();
     match keyword {
         "flowchart" | "graph" | "flowchart-elk" => {
-            let graph = mermaid::parse_flowchart(header_line, header, body, limits)?;
-            graph::render(&graph, "Flowchart", ids)
+            let graph =
+                mermaid::parse_flowchart(source.header_line, source.header, &source.body, limits)?;
+            graph::render(&graph, "Flowchart", ids, theme)
         }
-        "sequenceDiagram" => sequence::render_sequence(body, limits, ids),
-        "erDiagram" => er::render_er(body, limits, ids),
-        "classDiagram" | "classDiagram-v2" => class::render_class(body, limits, ids),
-        "stateDiagram" | "stateDiagram-v2" => state::render_state(body, limits, ids),
-        "gantt" => gantt::render_gantt(body, limits, ids),
+        "sequenceDiagram" => sequence::render_sequence(&source.body, limits, ids, theme),
+        "erDiagram" => er::render_er(&source.body, limits, ids, theme),
+        "classDiagram" | "classDiagram-v2" => class::render_class(&source.body, limits, ids, theme),
+        "stateDiagram" | "stateDiagram-v2" => state::render_state(&source.body, limits, ids, theme),
+        "gantt" => gantt::render_gantt(&source.body, limits, ids, theme),
         other => Err(format!("the Mermaid diagram type '{other}' is not supported").into()),
     }
 }

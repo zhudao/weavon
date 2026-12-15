@@ -6,6 +6,8 @@
 
 use crate::util::{cat3, push_parts, push_u64};
 
+use super::theme::Theme;
+
 /// The font size of the text, in pixels.
 pub(crate) const FONT_SIZE: f64 = 14.0;
 /// The height of one line of text, in pixels.
@@ -14,15 +16,11 @@ pub(crate) const LINE_HEIGHT: f64 = 18.0;
 const MARGIN: f64 = 16.0;
 /// The largest width and height of a drawing, in pixels.
 const MAX_CANVAS: f64 = 16_384.0;
-
-/// The line color.
-pub(crate) const STROKE: &str = "#333333";
-/// The fill of a node.
-pub(crate) const NODE_FILL: &str = "#eef2ff";
-/// The fill of a group.
-pub(crate) const GROUP_FILL: &str = "#f8f8f8";
-/// The fill of a note.
-pub(crate) const NOTE_FILL: &str = "#fff8c4";
+/// The font size of a diagram title, in pixels.
+const TITLE_FONT: f64 = 16.0;
+/// The distance from the top of the content to the middle of a diagram
+/// title, in pixels.
+const TITLE_GAP: f64 = 12.0;
 
 /// Appends XML-escaped text (including braces for MDX safety) without `core::fmt`.
 #[inline(never)]
@@ -92,7 +90,8 @@ pub(crate) fn push_attr_str(out: &mut String, name: &str, val: &str) {
     push_parts(out, &[" ", name, "=\"", val, "\""]);
 }
 
-/// Appends the standard `<svg ...>` opening tag.
+/// Appends the standard `<svg ...>` opening tag. `ink` is the color of text
+/// that has no color of its own; `None` keeps the SVG default.
 #[inline(never)]
 pub(crate) fn push_svg_header(
     out: &mut String,
@@ -101,6 +100,7 @@ pub(crate) fn push_svg_header(
     width: f64,
     height: f64,
     label: &str,
+    ink: Option<&str>,
 ) {
     out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"");
     push_num(out, vx);
@@ -117,6 +117,9 @@ pub(crate) fn push_svg_header(
     push_esc(out, label);
     out.push_str("\" font-family=\"sans-serif\"");
     push_attr_num(out, "font-size", FONT_SIZE);
+    if let Some(ink) = ink {
+        push_attr_str(out, "fill", ink);
+    }
     out.push_str(">\n");
 }
 
@@ -129,18 +132,72 @@ pub(crate) fn num(value: f64) -> String {
     out
 }
 
+/// The advance widths of printable ASCII at 14 px sans-serif, measured in a
+/// browser. The index is the code point minus 32.
+#[allow(
+    clippy::approx_constant,
+    reason = "the values are measured text widths, not mathematical constants"
+)]
+const ASCII_WIDTH: [f64; 95] = [
+    3.141, 4.531, 6.656, 7.781, 7.781, 12.906, 9.531, 3.906, 4.734, 4.734, 6.547, 7.781, 3.906,
+    4.859, 3.906, 5.5, 7.781, 7.781, 7.781, 7.781, 7.781, 7.781, 7.781, 7.781, 7.781, 7.781, 3.906,
+    3.906, 7.781, 7.781, 7.781, 6.641, 13.25, 8.516, 9.203, 8.938, 9.641, 8.25, 7.734, 9.656,
+    10.203, 4.109, 7.5, 9.047, 7.609, 11.375, 10.125, 10.391, 8.875, 10.391, 8.891, 8.359, 8.391,
+    10.109, 8.063, 12.297, 8.031, 7.438, 8.453, 4.734, 5.5, 4.734, 7.781, 7.828, 8.484, 7.891,
+    8.656, 7.141, 8.688, 7.766, 4.563, 7.906, 8.5, 3.859, 3.859, 7.734, 3.984, 12.969, 8.547,
+    8.484, 8.688, 8.688, 5.438, 6.563, 5.281, 8.5, 7.297, 11.234, 6.984, 7.297, 6.656, 4.734,
+    3.781, 4.734, 7.781,
+];
+
 /// Returns the estimated width of one line of text in pixels.
 pub(crate) fn text_width(text: &str) -> f64 {
-    text.chars()
-        .map(|c| match c {
-            'i' | 'j' | 'l' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | ' ' => 4.5,
-            'm' | 'w' | 'M' | 'W' => 12.0,
-            c if c.is_ascii_uppercase() || c.is_ascii_digit() => 9.0,
-            c if c.is_ascii() => 7.8,
-            // Wide characters, for example CJK text.
-            _ => 14.0,
-        })
-        .sum()
+    text.chars().map(char_width).sum()
+}
+
+/// The estimated width of one character at the default font size.
+fn char_width(c: char) -> f64 {
+    if is_zero_width(c) {
+        0.0
+    } else if is_wide(c) {
+        FONT_SIZE
+    } else if c.is_ascii() {
+        let index = (c as usize).saturating_sub(32);
+        ASCII_WIDTH.get(index).copied().unwrap_or(FONT_SIZE * 0.6)
+    } else {
+        FONT_SIZE * 0.6
+    }
+}
+
+/// Whether `c` takes no horizontal space, for example a combining mark.
+fn is_zero_width(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200F
+            | 0x2060
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xFEFF
+    )
+}
+
+/// Whether `c` is wide, for example CJK or an emoji.
+fn is_wide(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    )
 }
 
 /// Returns the width and the height of a label with one or more lines.
@@ -235,18 +292,27 @@ pub(crate) struct Svg {
     markers: [bool; Marker::COUNT],
     /// The identifier prefix of the drawing.
     ids: String,
+    /// The colors of the drawing.
+    theme: Theme,
 }
 
 impl Svg {
-    /// Starts a drawing. `ids` is the identifier prefix of its markers.
-    pub(crate) fn new(ids: &str) -> Svg {
+    /// Starts a drawing. `ids` is the identifier prefix of its markers and
+    /// `theme` gives its colors.
+    pub(crate) fn new(ids: &str, theme: Theme) -> Svg {
         Svg {
             body: String::new(),
             min: (f64::INFINITY, f64::INFINITY),
             max: (f64::NEG_INFINITY, f64::NEG_INFINITY),
             markers: [false; Marker::COUNT],
             ids: ids.to_owned(),
+            theme,
         }
+    }
+
+    /// Returns the colors of the drawing.
+    pub(crate) fn theme(&self) -> Theme {
+        self.theme
     }
 
     fn marker_id(&self, marker: Marker) -> String {
@@ -278,7 +344,7 @@ impl Svg {
         fill: &str,
         dashed: bool,
     ) {
-        self.rect_styled(x, y, width, height, radius, fill, STROKE, dashed);
+        self.rect_styled(x, y, width, height, radius, fill, self.theme.ink, dashed);
     }
 
     /// Adds a rectangle with custom stroke and fill.
@@ -338,13 +404,13 @@ impl Svg {
         push_attr_num(&mut self.body, "rx", rx);
         push_attr_num(&mut self.body, "ry", ry);
         push_attr_str(&mut self.body, "fill", fill);
-        push_attr_str(&mut self.body, "stroke", STROKE);
+        push_attr_str(&mut self.body, "stroke", self.theme.ink);
         self.body.push_str("/>\n");
     }
 
     /// Adds a closed polygon.
     pub(crate) fn polygon(&mut self, points: &[(f64, f64)], fill: &str) {
-        self.polygon_styled(points, fill, STROKE);
+        self.polygon_styled(points, fill, self.theme.ink);
     }
 
     /// Adds a closed polygon with custom stroke color.
@@ -373,7 +439,7 @@ impl Svg {
                 "\" fill=\"",
                 fill,
                 "\" stroke=\"",
-                STROKE,
+                self.theme.ink,
                 "\"/>\n",
             ],
         );
@@ -405,7 +471,7 @@ impl Svg {
         }
         push_parts(
             &mut self.body,
-            &["\" fill=\"none\" stroke=\"", STROKE, "\""],
+            &["\" fill=\"none\" stroke=\"", self.theme.ink, "\""],
         );
         match stroke {
             Stroke::Solid => self.body.push_str(" stroke-width=\"1.5\""),
@@ -426,7 +492,7 @@ impl Svg {
 
     /// Adds a plain line.
     pub(crate) fn line(&mut self, from: (f64, f64), to: (f64, f64), dashed: bool) {
-        self.line_styled(from, to, STROKE, dashed);
+        self.line_styled(from, to, self.theme.ink, dashed);
     }
 
     /// Adds a line with a custom stroke color.
@@ -554,6 +620,37 @@ impl Svg {
         }
     }
 
+    /// Returns the SVG document, with `title` drawn above the content when
+    /// it is given. `title` is also the accessible name; `label` is used
+    /// when there is no title.
+    pub(crate) fn finish_titled(
+        mut self,
+        label: &str,
+        title: Option<&str>,
+    ) -> crate::StrResult<String> {
+        let Some(title) = title else {
+            return self.finish(label);
+        };
+        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (min, max) = if self.min.0.is_finite() {
+            (self.min, self.max)
+        } else {
+            ((0.0, 0.0), (0.0, 0.0))
+        };
+        let ink = self.theme.ink;
+        self.text_styled(
+            (min.0 + max.0) / 2.0,
+            min.1 - TITLE_GAP,
+            &title,
+            Anchor::Middle,
+            TITLE_FONT,
+            ink,
+            true,
+            false,
+        );
+        self.finish(&title)
+    }
+
     /// Returns the SVG document. `label` is the accessible name.
     ///
     /// A drawing that is wider or higher than 16,384 pixels gives an error,
@@ -572,7 +669,7 @@ impl Svg {
             return Err("the drawing is larger than 16384 pixels (the size limit)".into());
         }
         let mut out = String::with_capacity(self.body.len() + 1024);
-        push_svg_header(&mut out, x, y, width, height, label);
+        push_svg_header(&mut out, x, y, width, height, label, Some(self.theme.ink));
         if self.markers.iter().any(|used| *used) {
             const ALL_MARKERS: [Marker; Marker::COUNT] = [
                 Marker::Arrow,
@@ -589,6 +686,7 @@ impl Svg {
             out.push_str("<defs>\n");
             for marker in ALL_MARKERS {
                 if self.markers[marker as usize] {
+                    let body = marker_body(marker, self.theme);
                     push_parts(
                         &mut out,
                         &[
@@ -597,7 +695,7 @@ impl Svg {
                             "-",
                             marker.name(),
                             "\" ",
-                            marker_body(marker),
+                            &body,
                             "</marker>\n",
                         ],
                     );
@@ -611,39 +709,108 @@ impl Svg {
     }
 }
 
-fn marker_body(marker: Marker) -> &'static str {
+/// Builds the body of a marker definition with the colors of `theme`.
+fn marker_body(marker: Marker, theme: Theme) -> String {
+    let mut out = String::new();
+    let ink = theme.ink;
+    let background = theme.background;
     match marker {
-        Marker::Arrow => {
-            "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10 z\" fill=\"#333333\"/>"
-        }
-        Marker::Open => {
-            "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10\" fill=\"none\" stroke=\"#333333\"/>"
-        }
-        Marker::Cross => {
-            "viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0 0 L10 10 M10 0 L0 10\" stroke=\"#333333\" stroke-width=\"2\"/>"
-        }
-        Marker::HollowTriangle => {
-            "viewBox=\"0 0 12 12\" refX=\"11\" refY=\"6\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto-start-reverse\"><path d=\"M1 1 L11 6 L1 11 z\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.3\"/>"
-        }
-        Marker::FilledDiamond => {
-            "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"#333333\" stroke=\"#333333\" stroke-width=\"1\"/>"
-        }
-        Marker::HollowDiamond => {
-            "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.2\"/>"
-        }
-        Marker::ErOnlyOne => {
-            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M10 2 L10 12 M14 2 L14 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
-        }
-        Marker::ErZeroOrOne => {
-            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"6\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.4\"/><path d=\"M13 2 L13 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
-        }
-        Marker::ErOneOrMany => {
-            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M6 2 L6 12 M8 7 L18 2 M8 7 L18 7 M8 7 L18 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
-        }
-        Marker::ErZeroOrMany => {
-            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"4.5\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.4\"/><path d=\"M8.5 7 L18 2 M8.5 7 L18 7 M8.5 7 L18 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
-        }
+        Marker::Arrow => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10 z\" fill=\"",
+                ink,
+                "\"/>",
+            ],
+        ),
+        Marker::Open => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10\" fill=\"none\" stroke=\"",
+                ink,
+                "\"/>",
+            ],
+        ),
+        Marker::Cross => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0 0 L10 10 M10 0 L0 10\" stroke=\"",
+                ink,
+                "\" stroke-width=\"2\"/>",
+            ],
+        ),
+        Marker::HollowTriangle => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 12 12\" refX=\"11\" refY=\"6\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto-start-reverse\"><path d=\"M1 1 L11 6 L1 11 z\" fill=\"",
+                background,
+                "\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.3\"/>",
+            ],
+        ),
+        Marker::FilledDiamond => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"",
+                ink,
+                "\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1\"/>",
+            ],
+        ),
+        Marker::HollowDiamond => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"",
+                background,
+                "\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.2\"/>",
+            ],
+        ),
+        Marker::ErOnlyOne => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M10 2 L10 12 M14 2 L14 12\" fill=\"none\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.4\"/>",
+            ],
+        ),
+        Marker::ErZeroOrOne => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"6\" cy=\"7\" r=\"3.2\" fill=\"",
+                background,
+                "\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.4\"/><path d=\"M13 2 L13 12\" fill=\"none\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.4\"/>",
+            ],
+        ),
+        Marker::ErOneOrMany => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M6 2 L6 12 M8 7 L18 2 M8 7 L18 7 M8 7 L18 12\" fill=\"none\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.4\"/>",
+            ],
+        ),
+        Marker::ErZeroOrMany => push_parts(
+            &mut out,
+            &[
+                "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"4.5\" cy=\"7\" r=\"3.2\" fill=\"",
+                background,
+                "\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.4\"/><path d=\"M8.5 7 L18 2 M8.5 7 L18 7 M8.5 7 L18 12\" fill=\"none\" stroke=\"",
+                ink,
+                "\" stroke-width=\"1.4\"/>",
+            ],
+        ),
     }
+    out
 }
 
 fn push_point_list(out: &mut String, points: &[(f64, f64)]) {
@@ -654,5 +821,17 @@ fn push_point_list(out: &mut String, points: &[(f64, f64)]) {
         push_num(out, x);
         out.push(',');
         push_num(out, y);
+    }
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    #[test]
+    fn text_width_uses_the_measured_table() {
+        assert_eq!(text_width(""), 0.0);
+        assert!(text_width("中") > text_width("a"));
+        assert_eq!(text_width("a\u{0301}"), text_width("a"));
     }
 }

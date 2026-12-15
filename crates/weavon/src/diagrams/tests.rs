@@ -274,6 +274,33 @@ fn cyclic_graphs_end_and_draw_each_edge() {
 }
 
 #[test]
+fn sequence_activation_bars_are_drawn() {
+    let count = |svg: &str| svg.matches(" width=\"8\"").count();
+    let plain = render("mermaid", "sequenceDiagram\n A->>B: hi\n");
+    assert_eq!(count(&plain), 0, "{plain}");
+
+    let shorthand = render("mermaid", "sequenceDiagram\n A->>+B: hi\n B-->>-A: ok\n");
+    assert!(count(&shorthand) >= 1, "{shorthand}");
+
+    // Nested activations get one bar each.
+    let nested = render(
+        "mermaid",
+        "sequenceDiagram\n A->>+B: hi\n A->>+B: again\n B-->>-A: ok\n B-->>-A: done\n",
+    );
+    assert!(count(&nested) >= 2, "{nested}");
+
+    let explicit = render(
+        "mermaid",
+        "sequenceDiagram\n A->>B: hi\n activate B\n B->>A: ok\n deactivate B\n",
+    );
+    assert!(count(&explicit) >= 1, "{explicit}");
+
+    // An unclosed activation ends at the bottom of the drawing.
+    let unclosed = render("mermaid", "sequenceDiagram\n A->>+B: hi\n");
+    assert!(count(&unclosed) >= 1, "{unclosed}");
+}
+
+#[test]
 fn sequence_diagrams_draw_participants_messages_notes_and_frames() {
     let svg = render(
         "mermaid",
@@ -384,6 +411,58 @@ fn d2_reads_connections_labels_and_direction() {
     }
     assert!(svg.contains("marker-start=\"url(#rd-"), "<->");
     assert!(svg.contains("<path d=\"M"), "cylinder");
+}
+
+#[test]
+fn d2_container_direction_is_not_a_node() {
+    let svg = render("d2", "outer: {\n  direction: right\n  a -> b\n}\n");
+    assert_svg(&svg);
+    assert!(svg.contains(">outer<"), "{svg}");
+    assert!(!svg.contains(">direction<"), "{svg}");
+    assert!(!svg.contains(">right<"), "{svg}");
+}
+
+#[test]
+fn titles_are_drawn_in_sequence_state_and_er() {
+    for source in [
+        "sequenceDiagram\n title My Title\n A->>B: hi\n",
+        "stateDiagram-v2\n title My Title\n A --> B\n",
+        "erDiagram\n title My Title\n A ||--o{ B : has\n",
+    ] {
+        let svg = render("mermaid", source);
+        assert_svg(&svg);
+        assert!(svg.contains(">My Title<"), "{source}: {svg}");
+        assert!(svg.contains("aria-label=\"My Title\""), "{source}: {svg}");
+    }
+    // Mermaid 12.4.1 does not draw the title of a class diagram.
+    let svg = render("mermaid", "classDiagram\n title My Title\n class A\n");
+    assert_svg(&svg);
+    assert!(!svg.contains("My Title"), "{svg}");
+}
+
+#[test]
+fn d2_reads_node_width_and_height() {
+    for source in [
+        "a\na.width: 120\na.height: 60\n",
+        "a: {\n  width: 120\n  height: 60\n}\n",
+        "a -> b\na.width: 120\na.height: 60\n",
+    ] {
+        let svg = render("d2", source);
+        assert_svg(&svg);
+        assert!(
+            svg.contains("width=\"120\" height=\"60\""),
+            "{source}: {svg}"
+        );
+    }
+
+    // A percentage and a non-positive size are not usable sizes.
+    let plain = render("d2", "a\n");
+    for source in [
+        "a\na.width: 50%\na.height: 0\n",
+        "a.width: 50%\na.height: 0\na\n",
+    ] {
+        assert_eq!(render("d2", source), plain, "{source}");
+    }
 }
 
 #[test]
@@ -1240,6 +1319,32 @@ gantt
 }
 
 #[test]
+fn gantt_rejects_metadata_that_the_oracle_rejects() {
+    // A second duration and an invalid time of day are errors in Mermaid
+    // 12.4.1, so Weavon must not drop them silently.
+    for source in [
+        "gantt\n  dateFormat YYYY-MM-DD\n  A : 2024-01-01, 3d, 5d\n",
+        "gantt\n  dateFormat YYYY-MM-DD\n  A : 2024-01-01 25:99, 3d\n",
+        "gantt\n  dateFormat YYYY-MM-DD\n  A : 2024-01-01 10:xx, 3d\n",
+    ] {
+        let err = render_diagram_svg("mermaid", source, &DiagramOptions::default()).unwrap_err();
+        assert!(!err.is_empty(), "{source}");
+    }
+
+    // An end before the start is not clamped to a different timeline.
+    let source = "gantt\n  dateFormat YYYY-MM-DD\n  A : 2024-01-05, 2024-01-01\n";
+    let err = render_diagram_svg("mermaid", source, &DiagramOptions::default()).unwrap_err();
+    assert!(err.contains("ends before it starts"), "{err}");
+
+    // A valid time of day still renders.
+    let svg = render(
+        "mermaid",
+        "gantt\n  dateFormat YYYY-MM-DD\n  A : 2024-01-01 10:30, 3d\n",
+    );
+    assert_svg(&svg);
+}
+
+#[test]
 fn svg_escape_strips_xml_1_0_forbidden_characters() {
     let escaped = svg::escape("ok\u{FFFE}\u{FFFF}\x00\x08\x0B\x0C\x1F\t!");
     assert_eq!(escaped, "ok\t!");
@@ -1329,8 +1434,10 @@ gantt
     );
 }
 
-/// The rectangles of an SVG document with the fill color `fill`.
-fn filled_boxes(svg: &str, fill: &str) -> Vec<Rect> {
+/// The rectangles of an SVG document with the fill color `fill`. With
+/// `rounded`, only rectangles that have an `rx` attribute; without it,
+/// only rectangles that have none.
+fn filled_boxes(svg: &str, fill: &str, rounded: Option<bool>) -> Vec<Rect> {
     let mut boxes = Vec::new();
     let wanted = format!("fill=\"{fill}\"");
     for part in svg.split("<rect").skip(1) {
@@ -1339,6 +1446,11 @@ fn filled_boxes(svg: &str, fill: &str) -> Vec<Rect> {
         };
         let tag = &part[..end];
         if !tag.contains(&wanted) {
+            continue;
+        }
+        if let Some(want) = rounded
+            && tag.contains("rx=\"") != want
+        {
             continue;
         }
         let attr = |name: &str| -> Option<f64> {
@@ -1358,7 +1470,8 @@ fn filled_boxes(svg: &str, fill: &str) -> Vec<Rect> {
 /// Checks that the edge label boxes of a drawing overlap neither each
 /// other nor a node box.
 fn assert_labels_apart(svg: &str) {
-    let labels = filled_boxes(svg, "#ffffff");
+    let theme = super::theme::Theme::mermaid_default();
+    let labels = filled_boxes(svg, theme.background, Some(true));
     assert!(labels.len() >= 3, "too few labels: {svg}");
     for (index, a) in labels.iter().enumerate() {
         for b in &labels[index + 1..] {
@@ -1367,13 +1480,27 @@ fn assert_labels_apart(svg: &str) {
                 "edge label boxes overlap: {a:?} and {b:?}\n{svg}"
             );
         }
-        for node in filled_boxes(svg, "#eef2ff") {
+        for node in filled_boxes(svg, theme.node_fill, Some(false)) {
             assert!(
                 !overlap(a, &node),
                 "edge label {a:?} covers node {node:?}\n{svg}"
             );
         }
     }
+}
+
+#[test]
+fn each_diagram_language_uses_its_own_theme() {
+    let mermaid = render("mermaid", "flowchart LR\n  a --> b\n");
+    assert!(mermaid.contains("#28253D"), "{mermaid}");
+    assert!(!mermaid.contains("#eef2ff"), "{mermaid}");
+
+    let dot = render("dot", "digraph { a -> b }");
+    assert!(dot.contains("#eef2ff"), "{dot}");
+    assert!(dot.contains("#333333"), "{dot}");
+
+    let d2 = render("d2", "a -> b\n");
+    assert!(d2.contains("#eef2ff"), "{d2}");
 }
 
 #[test]

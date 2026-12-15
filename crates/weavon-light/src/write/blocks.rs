@@ -19,7 +19,6 @@ impl<'a, 'd> State<'a, 'd> {
     }
 
     pub(super) fn blocks_into(&mut self, blocks: &'d [Block], out: &mut impl Parts) -> Result<()> {
-        let top_level = std::mem::take(&mut self.top_level);
         let mut previous: Option<&Block> = None;
         let mut skipped_tex = false;
         let mut blocks = blocks.iter().peekable();
@@ -58,7 +57,11 @@ impl<'a, 'd> State<'a, 'd> {
                 Format::Haddock => matches!(previous, Some(Block::Plain(_) | Block::RawBlock(..))),
                 _ => matches!(previous, Some(Block::Plain(_))),
             };
-            if plain && !(self.format == Format::Muse && matches!(block, Block::RawBlock(..)))
+            // A txt2tags rule stays apart from a plain block above it.
+            let t2t_rule = self.format == Format::T2t && matches!(block, Block::HorizontalRule);
+            if plain
+                && !(self.format == Format::Muse && matches!(block, Block::RawBlock(..)))
+                && !t2t_rule
                 || (self.format == Format::Vimdoc && matches!(previous, Some(Block::CodeBlock(..))))
                 || self.format == Format::Textile
                     && matches!(previous, Some(Block::RawBlock(..)))
@@ -86,7 +89,7 @@ impl<'a, 'd> State<'a, 'd> {
                         3
                     }
                     (Format::T2t, Some(Block::Figure(b)), _) if !b.1.long.is_empty() => 2,
-                    (Format::T2t, Some(_), Block::HorizontalRule) => 2,
+                    (Format::T2t, Some(_), Block::HorizontalRule) if !plain => 2,
                     (Format::T2t, Some(Block::Div(..)), Block::Div(..)) => 3,
                     (Format::T2t, Some(Block::Div(b)), _)
                         if matches!(b.1.as_slice(), [Block::Div(..)]) =>
@@ -100,8 +103,9 @@ impl<'a, 'd> State<'a, 'd> {
                     {
                         2
                     }
-                    (Format::T2t, Some(Block::CodeBlock(..)), _)
-                        if top_level && !matches!(block, Block::Para(_) | Block::CodeBlock(..)) =>
+                    // A div that ends in code is followed by two empty lines.
+                    (Format::T2t, Some(Block::Div(b)), _)
+                        if matches!(b.1.last(), Some(Block::CodeBlock(..))) =>
                     {
                         2
                     }

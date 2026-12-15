@@ -8,14 +8,17 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
+pub mod cfb;
 mod cold_tables;
 pub mod fetch;
 pub mod image;
 pub mod mathml;
 pub mod media;
+pub mod message;
 pub mod mime;
 pub mod omml;
 pub mod omml_tex;
+pub mod ooxml;
 pub mod opc;
 pub mod xml;
 pub mod zip;

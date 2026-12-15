@@ -6,7 +6,9 @@
 //! header ticks, gridlines, and horizontal task bars / milestone diamonds.
 
 use super::graph::{Limits, MAX_GROUPS, check_label};
-use super::svg::{Anchor, FONT_SIZE, STROKE, Svg, text_width};
+use super::source::strip_comment;
+use super::svg::{Anchor, FONT_SIZE, Svg, text_width};
+use super::theme::Theme;
 
 const ROW_H: f64 = 28.0;
 const SECTION_H: f64 = 26.0;
@@ -52,6 +54,7 @@ pub(crate) fn render_gantt(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
+    theme: &Theme,
 ) -> crate::StrResult<String> {
     let mut title: Option<String> = None;
     let mut date_order = DateOrder::Ymd;
@@ -163,14 +166,8 @@ pub(crate) fn render_gantt(
         has_calendar_dates,
         axis_format.as_deref(),
         ids,
+        theme,
     )
-}
-
-fn strip_comment(line: &str) -> &str {
-    match line.find("%%") {
-        Some(pos) => &line[..pos],
-        None => line,
-    }
 }
 
 fn parse_date_format(fmt: &str) -> DateOrder {
@@ -233,7 +230,7 @@ fn parse_task(
             if let Some(val) = max_end {
                 start = Some(val);
             }
-        } else if let Some(day) = parse_date(tok, date_order) {
+        } else if let Some(day) = parse_date(tok, date_order)? {
             *has_calendar_dates = true;
             if start.is_none() {
                 start = Some(day);
@@ -241,8 +238,8 @@ fn parse_task(
                 end = Some(day);
             }
         } else if let Some(dur) = parse_duration(tok)? {
-            if duration.is_none() {
-                duration = Some(dur);
+            if duration.replace(dur).is_some() {
+                return Err("a Gantt task has more than one duration".into());
             }
         } else if id.is_none() {
             id = Some(tok.to_owned());
@@ -253,6 +250,9 @@ fn parse_task(
     let end_day = if flags.milestone {
         start_day
     } else if let Some(e) = end {
+        if e < start_day {
+            return Err(format!("the Gantt task '{label}' ends before it starts").into());
+        }
         e.max(start_day + 0.5)
     } else if let Some(d) = duration {
         start_day + d.max(0.25)
@@ -325,7 +325,10 @@ fn parse_duration(tok: &str) -> crate::StrResult<Option<f64>> {
 
 /// Parses a date string (`YYYY-MM-DD`, `YYYY/MM/DD`, `DD-MM-YYYY`, `MM-DD-YYYY`,
 /// with optional `HH:mm` suffix) into civil day number (days since 1970-01-01).
-fn parse_date(tok: &str, order: DateOrder) -> Option<f64> {
+///
+/// An invalid time of day is an error: the oracle rejects it too, and
+/// dropping it would move the task silently.
+fn parse_date(tok: &str, order: DateOrder) -> crate::StrResult<Option<f64>> {
     let trimmed = tok.trim();
     let (date_part, time_part) = trimmed
         .split_once([' ', 'T'])
@@ -335,14 +338,18 @@ fn parse_date(tok: &str, order: DateOrder) -> Option<f64> {
     } else if date_part.contains('/') {
         '/'
     } else {
-        return None;
+        return Ok(None);
     };
     let mut parts = date_part.split(sep);
-    let a: i64 = parts.next()?.parse().ok()?;
-    let b: i64 = parts.next()?.parse().ok()?;
-    let c: i64 = parts.next()?.parse().ok()?;
+    let (Some(a), Some(b), Some(c)) = (
+        parts.next().and_then(|part| part.parse().ok()),
+        parts.next().and_then(|part| part.parse().ok()),
+        parts.next().and_then(|part| part.parse().ok()),
+    ) else {
+        return Ok(None);
+    };
     if parts.next().is_some() {
-        return None;
+        return Ok(None);
     }
     let (year, month, day) = match order {
         DateOrder::Ymd => (a, b, c),
@@ -350,21 +357,25 @@ fn parse_date(tok: &str, order: DateOrder) -> Option<f64> {
         DateOrder::Mdy => (c, a, b),
     };
     if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
+        return Ok(None);
     }
     let mut days = days_from_civil(year, month as u32, day as u32) as f64;
-    if let Some(t) = time_part
-        && let Some((hh, mm)) = t.split_once(':')
-        && let (Ok(h), Ok(m)) = (
+    if let Some(t) = time_part {
+        let Some((hh, mm)) = t.split_once(':') else {
+            return Err(format!("the time '{t}' is not HH:mm").into());
+        };
+        let (Ok(h), Ok(m)) = (
             hh.parse::<f64>(),
             mm.split(':').next().unwrap_or("0").parse::<f64>(),
-        )
-        && (0.0..=24.0).contains(&h)
-        && (0.0..=59.0).contains(&m)
-    {
+        ) else {
+            return Err(format!("the time '{t}' is not a number").into());
+        };
+        if !(0.0..=24.0).contains(&h) || !(0.0..=59.0).contains(&m) {
+            return Err(format!("the time '{t}' is not a valid time").into());
+        }
         days += (h + m / 60.0) / 24.0;
     }
-    Some(days)
+    Ok(Some(days))
 }
 
 /// Howard Hinnant's Gregorian calendar algorithm: days since 1970-01-01.
@@ -443,6 +454,7 @@ fn draw_gantt(
     is_calendar: bool,
     axis_format: Option<&str>,
     ids: &str,
+    theme: &Theme,
 ) -> crate::StrResult<String> {
     let mut min_day = f64::INFINITY;
     let mut max_day = f64::NEG_INFINITY;
@@ -517,7 +529,7 @@ fn draw_gantt(
         grid_bottom,
     };
 
-    let mut svg = Svg::new(ids);
+    let mut svg = Svg::new(ids, *theme);
 
     // Clean white backdrop.
     svg.rect_styled(
@@ -526,7 +538,7 @@ fn draw_gantt(
         total_w,
         grid_bottom + 8.0,
         0.0,
-        "#ffffff",
+        theme.background,
         "none",
         false,
     );
@@ -539,7 +551,7 @@ fn draw_gantt(
             t,
             Anchor::Middle,
             16.0,
-            "#0f172a",
+            theme.ink,
             true,
             false,
         );
@@ -547,7 +559,14 @@ fn draw_gantt(
 
     // Timeline header bar.
     svg.rect_styled(
-        0.0, top_y, total_w, HEADER_H, 0.0, "#f1f5f9", "#cbd5e1", false,
+        0.0,
+        top_y,
+        total_w,
+        HEADER_H,
+        0.0,
+        theme.header_fill,
+        theme.grid_axis,
+        false,
     );
 
     // Alternating row and section backgrounds.
@@ -556,13 +575,31 @@ fn draw_gantt(
     for row in &rows {
         match row {
             Row::Section(_) => {
-                svg.rect_styled(0.0, y, total_w, SECTION_H, 0.0, "#eef2ff", "none", false);
-                svg.line_styled((0.0, y), (total_w, y), "#cbd5e1", false);
+                svg.rect_styled(
+                    0.0,
+                    y,
+                    total_w,
+                    SECTION_H,
+                    0.0,
+                    theme.section_fill,
+                    "none",
+                    false,
+                );
+                svg.line_styled((0.0, y), (total_w, y), theme.grid_axis, false);
                 y += SECTION_H;
             }
             Row::Task(_) => {
                 if task_row_idx % 2 == 1 {
-                    svg.rect_styled(0.0, y, total_w, ROW_H, 0.0, "#f8fafc", "none", false);
+                    svg.rect_styled(
+                        0.0,
+                        y,
+                        total_w,
+                        ROW_H,
+                        0.0,
+                        theme.surface_alt,
+                        "none",
+                        false,
+                    );
                 }
                 task_row_idx += 1;
                 y += ROW_H;
@@ -576,7 +613,7 @@ fn draw_gantt(
     svg.line_styled(
         (label_col_w, top_y),
         (label_col_w, grid_bottom),
-        "#cbd5e1",
+        theme.grid_axis,
         false,
     );
     svg.rect_styled(
@@ -586,7 +623,7 @@ fn draw_gantt(
         grid_bottom - top_y,
         0.0,
         "none",
-        "#cbd5e1",
+        theme.grid_axis,
         false,
     );
 
@@ -620,6 +657,7 @@ impl Timeline {
 }
 
 fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format: Option<&str>) {
+    let theme = svg.theme();
     let &Timeline {
         min_day,
         max_day,
@@ -638,7 +676,7 @@ fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format
     let mut prev_label_right = label_col_w;
     while tick <= max_day + 1e-6 && tick_count < 32 {
         let x = timeline.day_to_x(tick);
-        svg.line_styled((x, grid_top), (x, grid_bottom), "#e2e8f0", false);
+        svg.line_styled((x, grid_top), (x, grid_bottom), theme.grid, false);
         let text = format_tick_day(tick, is_calendar, axis_format);
         let label_w = text_width(&text) * (AXIS_FONT / FONT_SIZE);
         let (label_x, anchor, left, right) = if x - label_w / 2.0 < label_col_w + 4.0 {
@@ -657,7 +695,7 @@ fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format
                 &text,
                 anchor,
                 AXIS_FONT,
-                "#475569",
+                theme.muted,
                 false,
                 false,
             );
@@ -669,6 +707,7 @@ fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format
 }
 
 fn draw_rows(svg: &mut Svg, rows: &[Row<'_>], timeline: &Timeline) {
+    let theme = svg.theme();
     let &Timeline {
         label_col_w,
         grid_top,
@@ -684,7 +723,7 @@ fn draw_rows(svg: &mut Svg, rows: &[Row<'_>], timeline: &Timeline) {
                     name,
                     Anchor::Start,
                     12.5,
-                    "#1e293b",
+                    theme.ink,
                     true,
                     false,
                 );
@@ -698,7 +737,7 @@ fn draw_rows(svg: &mut Svg, rows: &[Row<'_>], timeline: &Timeline) {
                     &task.label,
                     Anchor::End,
                     BAR_FONT,
-                    STROKE,
+                    theme.ink,
                     false,
                     false,
                 );
@@ -713,13 +752,13 @@ fn draw_rows(svg: &mut Svg, rows: &[Row<'_>], timeline: &Timeline) {
                             (x0, mid_y + r),
                             (x0 - r, mid_y),
                         ],
-                        "#f59e0b",
-                        "#92400e",
+                        theme.milestone_fill,
+                        theme.milestone_stroke,
                     );
                 } else {
                     let x1 = timeline.day_to_x(task.end_day);
                     let bar_w = (x1 - x0).max(6.0);
-                    let (fill, stroke) = task_colors(task.flags);
+                    let (fill, stroke) = task_colors(theme, task.flags);
                     svg.rect_styled(
                         x0,
                         mid_y - BAR_H / 2.0,
@@ -737,16 +776,16 @@ fn draw_rows(svg: &mut Svg, rows: &[Row<'_>], timeline: &Timeline) {
     }
 }
 
-fn task_colors(flags: TaskFlags) -> (&'static str, &'static str) {
+fn task_colors(theme: Theme, flags: TaskFlags) -> (&'static str, &'static str) {
     if flags.crit && flags.done {
-        ("#fca5a5", "#b91c1c")
+        (theme.task_crit_done_fill, theme.task_crit_done_stroke)
     } else if flags.crit {
-        ("#dc2626", "#991b1b")
+        (theme.task_crit_fill, theme.task_crit_stroke)
     } else if flags.done {
-        ("#94a3b8", "#64748b")
+        (theme.task_done_fill, theme.task_done_stroke)
     } else if flags.active {
-        ("#2563eb", "#1d4ed8")
+        (theme.task_active_fill, theme.task_active_stroke)
     } else {
-        ("#4f81bd", "#2c5282")
+        (theme.task_fill, theme.task_stroke)
     }
 }

@@ -1,12 +1,16 @@
 mod access;
 #[cfg(test)]
 mod diagnostic_tests;
+#[cfg(any(unix, windows))]
+mod file_source;
 mod files;
 mod host;
 mod lent;
 mod limits;
 mod native;
 mod net;
+#[cfg(any(unix, windows))]
+mod pack_store;
 mod policy;
 mod recording;
 mod scoped;
@@ -34,6 +38,8 @@ pub use access::{
     Accounts, EntryAccess, Principal, UnixAccounts, UnixEntry, UnixGroup, WindowsAccount,
     WindowsAccounts, WindowsEntry, WindowsGrant,
 };
+#[cfg(any(unix, windows))]
+pub use file_source::FileByteSource;
 pub use files::{
     PureHost, canonicalize_real_path, is_safe_media_segment, open_regular_nofollow,
     read_real_file_limited, read_regular_nofollow_file, write_real_media_file,
@@ -48,9 +54,12 @@ pub use native::{
     ConfiguredNativeHost, GuardedNativeHost, NativeHost, NetworkPolicy, set_stream_writer,
 };
 pub use net::{
-    AddressPolicy, NetworkGuard, check_address, effective_address_policy, follow_redirects,
-    resolve_redirect, resolve_resource_url,
+    AddressPolicy, LocalResource, NetworkGuard, check_address, effective_address_policy,
+    follow_redirects, invalid_scheme_message, local_resource, resolve_redirect,
+    resolve_resource_url,
 };
+#[cfg(any(unix, windows))]
+pub use pack_store::FsPackStore;
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
@@ -922,6 +931,16 @@ impl Context {
     /// Returns each message of the conversion in report order.
     pub fn log(&self) -> &[LogMessage] {
         &self.inner.log
+    }
+
+    /// Removes the messages from index `at` on from the log and returns them.
+    pub fn take_log_from(&mut self, at: usize) -> Vec<LogMessage> {
+        self.inner.log.split_off(at.min(self.inner.log.len()))
+    }
+
+    /// Adds messages to the end of the log without showing them.
+    pub fn append_log(&mut self, mut messages: Vec<LogMessage>) {
+        self.inner.log.append(&mut messages);
     }
 
     /// Reads a file and reports a failure as a Pandoc input and output error.

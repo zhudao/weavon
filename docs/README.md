@@ -23,7 +23,7 @@ first.
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->64<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
+| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->65<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
 | [`ADR.md`](ADR.md) | Architecture decision records through ADR 41 |
 | [`adr/`](adr/README.md) | Decision records for commands, locators, output stability, seams, planes, crate layers, layout input, storage modes, scope, the CSS licence, and errors |
 | [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc, deliberate safety limits, and open findings |
@@ -47,7 +47,8 @@ first.
 | --- | --- |
 | [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) | Attribution for reused code, dependencies, and data |
 | [`PRIOR_ART.md`](PRIOR_ART.md) | Reuse policy, active open-source ports and dependencies, and audited candidates |
-| [`DATA_FILES_LICENCES.md`](DATA_FILES_LICENCES.md) | Licence audit of every Pandoc data file (decisions D1 to D4) |
+| [`PROVENANCE.md`](PROVENANCE.md) | Provenance FAQ for compliance and legal reviewers |
+| [`DATA_FILES_LICENCES.md`](DATA_FILES_LICENCES.md) | Licence audit of every <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> data file (decisions D1 to D4) |
 
 ## Repository navigation
 
@@ -55,7 +56,7 @@ first.
 
 | Path | Content |
 | --- | --- |
-| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [<!-- fact:crates -->64<!-- /fact --> crates](ARCHITECTURE.md#workspace-crates) |
+| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [<!-- fact:crates -->65<!-- /fact --> crates](ARCHITECTURE.md#workspace-crates) |
 | [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
 | [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
 | [`action.yml`](../action.yml) | The GitHub Action that installs `weavon` on a Linux, macOS, or Windows runner and can also put a `pandoc` command on the PATH that runs Weavon |
@@ -104,7 +105,7 @@ first.
 
 | Tool | Purpose |
 | --- | --- |
-| `tools/measure/` | Measurement runner (`measure.py`), measurement gate wrapper (`gate.py`, delegating to `scripts/gate.py`), copyleft shingle scanner (`licence_scan.py`), binary size ledger, limits, and size steps (`size_ledger.py`), dist build settings (`dist_build.py`), the size of two commits on one release target (`size_compare.py`, which `.github/workflows/size.yml` runs on each target), duplicated blob and static asset finder (`dup_blobs.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
+| `tools/measure/` | Measurement runner (`measure.py`), measurement gate wrapper (`gate.py`, delegating to `scripts/gate.py`), copyleft shingle scanner (`licence_scan.py`), binary size ledger, limits, and size steps (`size_ledger.py`), the bytes of each section and crate of an executable or release archive (`size_breakdown.py`), dist build settings (`dist_build.py`), the size of two commits on one release target (`size_compare.py`, which `.github/workflows/size.yml` runs on each target), duplicated blob and static asset finder (`dup_blobs.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
 | `tools/casegen/` | Seeded deterministic differential case generator (`ext-matrix`, `json-roundtrip`, `options-cli`) |
 | `tools/pivot/` | 400-tree writer pivot set generator and writer compatibility runner |
 | `tools/readers/` | Reader compatibility suite across all <!-- fact:compat_inputs -->52<!-- /fact --> Pandoc input formats |

@@ -143,13 +143,34 @@ class KeepGoingTests(GateTestCase):
         self.assertIn("first-bad, second-bad", err)
 
 
+class MissingProgramTests(GateTestCase):
+    def test_a_missing_program_fails_the_check_in_a_local_run_and_the_next_check_runs(self) -> None:
+        for name, program in (("rust-fmt", "cargo"), ("no-oracle-call", "git")):
+            with self.subTest(check=name):
+                ran: list[str] = []
+                after = gate.Check("after", lambda ctx: ran.append("after") or gate.PASSED, ("local",), "after")
+                checks = [gate.CHECKS_BY_NAME[name], after]
+                out, err = io.StringIO(), io.StringIO()
+                with tempfile.TemporaryDirectory(prefix="weavon-empty-path-") as empty, \
+                        mock.patch.object(gate, "CHECKS", checks), \
+                        mock.patch.dict(gate.CHECKS_BY_NAME, {c.name: c for c in checks}, clear=True), \
+                        mock.patch.dict(gate.os.environ, {"PATH": empty, "CI": ""}), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = gate.main(["--profile", "local", "--keep-going"])
+                self.assertEqual((code, ran), (1, ["after"]))
+                self.assertIn(f"FAIL at {name}", err.getvalue())
+                self.assertIn(f"'{program}'", err.getvalue())
+                self.assertNotIn("SKIP", out.getvalue())
+
+
 class LicenceScanTests(GateTestCase):
     """The pack and clean-spec checks run the real scan on a repository with one planted fault."""
 
     def _repo(self, tmp: str, files: dict[str, str]) -> gate.GateContext:
         root = Path(tmp)
         repo_root = Path(__file__).resolve().parents[1]
-        for rel in ("tools/measure/licence_scan.py", "crates/weavon-data/src/fonts.rs", "docs/DATA_FILES_LICENCES.md"):
+        for rel in ("tools/measure/licence_scan.py", "crates/weavon-data/src/fonts.rs",
+                    "crates/weavon-data/src/fonts/office.rs", "docs/DATA_FILES_LICENCES.md"):
             files.setdefault(rel, (repo_root / rel).read_text(encoding="utf-8"))
         for rel, text in files.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1785,7 +1806,8 @@ class MockedCommandPlantedFaultTests(GateTestCase):
             self.assertIn("binary not found", reason)
 
     def _size_repo(self, root: Path, size: int, next_feature: bool) -> None:
-        for rel in ("tools/measure/size_ledger.py", "tools/measure/dist_build.py", "tools/paths.py", "spec/size-budgets.json"):
+        for rel in ("tools/measure/size_ledger.py", "tools/measure/size_breakdown.py", "tools/measure/dist_build.py",
+                    "tools/paths.py", "spec/size-budgets.json"):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(gate.ROOT / rel, root / rel)
         (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.3.0"\n', encoding="utf-8")

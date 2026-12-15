@@ -11,7 +11,9 @@ use super::graph::{
     Direction, Limits, check_label, compute_layout, draw_edge_label, node_boxes, place_edge_labels,
     rect_boundary, self_loop_points,
 };
-use super::svg::{Anchor, Marker, NODE_FILL, STROKE, Stroke, Svg, text_width};
+use super::source::strip_comment as strip_inline_comment;
+use super::svg::{Anchor, Marker, Stroke, Svg, text_width};
+use super::theme::Theme;
 
 /// Maximum attributes allowed on a single entity box.
 const MAX_ATTRS_PER_ENTITY: usize = 64;
@@ -65,6 +67,7 @@ struct Relation {
 }
 
 struct ErDiagram {
+    title: Option<String>,
     direction: Direction,
     entities: Vec<Entity>,
     ids: HashMap<String, usize>,
@@ -75,6 +78,7 @@ struct ErDiagram {
 impl ErDiagram {
     fn new(limits: Limits) -> Self {
         Self {
+            title: None,
             direction: Direction::TopBottom,
             entities: Vec::new(),
             ids: HashMap::new(),
@@ -125,6 +129,7 @@ pub(crate) fn render_er(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
+    theme: &Theme,
 ) -> crate::StrResult<String> {
     let mut diagram = ErDiagram::new(limits);
     let mut open_entity: Option<usize> = None;
@@ -168,7 +173,15 @@ pub(crate) fn render_er(
                     .ok_or_else(|| fail(format!("unknown direction '{dir_token}'").into()))?;
                 continue;
             }
-            "title" | "accTitle" | "accDescr" | "classDef" | "class" | "style" => continue,
+            "title" => {
+                let title = line.strip_prefix("title").unwrap_or("").trim();
+                if !title.is_empty() {
+                    check_label(title).map_err(fail)?;
+                    diagram.title = Some(title.to_owned());
+                }
+                continue;
+            }
+            "accTitle" | "accDescr" | "classDef" | "class" | "style" => continue,
             _ => {}
         }
 
@@ -240,11 +253,7 @@ pub(crate) fn render_er(
         }
     }
 
-    layout_and_draw(&diagram, ids)
-}
-
-fn strip_inline_comment(line: &str) -> &str {
-    line.split_once("%%").map_or(line, |(before, _)| before)
+    layout_and_draw(&diagram, ids, theme)
 }
 
 fn unquote(text: &str) -> String {
@@ -443,7 +452,7 @@ fn measure_entity(entity: &Entity) -> EntityMetrics {
     }
 }
 
-fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
+fn layout_and_draw(diagram: &ErDiagram, ids: &str, theme: &Theme) -> crate::StrResult<String> {
     let metrics: Vec<EntityMetrics> = diagram.entities.iter().map(measure_entity).collect();
     let sizes: Vec<(f64, f64)> = metrics.iter().map(|m| (m.width, m.height)).collect();
     let edge_pairs: Vec<(usize, usize)> =
@@ -459,7 +468,7 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
         diagram.limits,
     )?;
 
-    let mut svg = Svg::new(ids);
+    let mut svg = Svg::new(ids, *theme);
     let mut labels = Vec::new();
 
     // Draw relationship lines first (behind entity boxes).
@@ -509,9 +518,9 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
         let top = cy - m.height / 2.0;
 
         // Outer box.
-        svg.rect(left, top, m.width, m.height, 4.0, "#ffffff", false);
+        svg.rect(left, top, m.width, m.height, 4.0, theme.background, false);
         // Header strip.
-        svg.rect(left, top, m.width, HEADER_H, 4.0, NODE_FILL, false);
+        svg.rect(left, top, m.width, HEADER_H, 4.0, theme.node_fill, false);
         if !entity.attrs.is_empty() {
             // Square off bottom corners of header strip cleanly via separator line.
             svg.line(
@@ -545,7 +554,7 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
                     m.width - 2.0,
                     ROW_H,
                     0.0,
-                    "#f8fafc",
+                    theme.surface_alt,
                     "none",
                     false,
                 );
@@ -557,7 +566,7 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
                     &attr.ty,
                     Anchor::Start,
                     ATTR_FONT,
-                    "#475569",
+                    theme.muted,
                     false,
                     false,
                 );
@@ -568,15 +577,15 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
                 &attr.name,
                 Anchor::Start,
                 ATTR_FONT,
-                STROKE,
+                theme.ink,
                 false,
                 false,
             );
             if !attr.keys.is_empty() {
                 let key_color = if attr.keys.contains("PK") {
-                    "#1d4ed8"
+                    theme.accent
                 } else {
-                    "#b45309"
+                    theme.warning
                 };
                 svg.text_styled(
                     key_x,
@@ -598,5 +607,5 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
         draw_edge_label(&mut svg, x, y, &label);
     }
 
-    svg.finish("Entity-relationship diagram")
+    svg.finish_titled("Entity-relationship diagram", diagram.title.as_deref())
 }

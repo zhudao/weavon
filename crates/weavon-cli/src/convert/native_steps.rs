@@ -25,10 +25,28 @@ use weavon::{
 use crate::native::NativeSettings;
 use crate::settings::Settings;
 
-/// Runs the steps before the filters, in this order: `x_include`,
-/// `x_diagrams` and `x_crossref` when the reader has the extension, then
-/// the citation resolver of `--resolve-citations`. Thus `--citeproc` sees
-/// the numbered cross-references and the resolved references.
+#[cold]
+#[inline(never)]
+pub(super) fn include(
+    doc: &mut Pandoc,
+    inputs: &[String],
+    reader_options: &ReaderOptions,
+    settings: &Settings,
+    context: &mut Context,
+) -> Result<()> {
+    if reader_options.extensions.contains(Extension::XInclude) {
+        let include = IncludeOptions {
+            source_file: inputs.first().filter(|input| *input != "-").cloned(),
+            reader_options: reader_options.clone(),
+            root: settings.native.include_root.clone(),
+            allow_outside_root: settings.native.allow_include_outside,
+            ..IncludeOptions::default()
+        };
+        expand_includes(doc, &include, context)?;
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "native expansion takes document, inputs, options, settings, optional persistent cache state, and context"
@@ -41,23 +59,12 @@ pub(super) fn expand(
     reader_options: &ReaderOptions,
     writer: &str,
     settings: &Settings,
-    already_expanded_include: bool,
     persistent_cache: Option<&PersistentCache>,
     build_dep_hash: Option<&str>,
     include_deps: &[DepDigest],
     context: &mut Context,
 ) -> Result<()> {
     let extensions = reader_options.extensions;
-    if !already_expanded_include && extensions.contains(Extension::XInclude) {
-        let include = IncludeOptions {
-            source_file: inputs.first().filter(|input| *input != "-").cloned(),
-            reader_options: reader_options.clone(),
-            root: settings.native.include_root.clone(),
-            allow_outside_root: settings.native.allow_include_outside,
-            ..IncludeOptions::default()
-        };
-        expand_includes(doc, &include, context)?;
-    }
     let diagram_output = if matches!(
         FormatId::from_name(writer),
         Some(FormatId::Latex | FormatId::Beamer)
@@ -165,6 +172,7 @@ pub(super) fn write_latex_media_pngs(
     before_keys: &HashSet<String>,
     settings: &Settings,
     output: Option<&str>,
+    mut staged: Option<&mut Vec<super::output::StagedMedia>>,
     context: &mut Context,
 ) -> Result<()> {
     let pngs: Vec<(String, Vec<u8>)> = context
@@ -197,10 +205,7 @@ pub(super) fn write_latex_media_pngs(
                 .strip_prefix(&prefix)
                 .or_else(|| key.strip_prefix("./"))
                 .unwrap_or(key.as_str());
-            crate::memory::child::record_output(&Path::new(dir).join(rel_path));
-            context
-                .host()
-                .write_media_file(dir, rel_path, &bytes)
+            super::output::write_media(staged.as_deref_mut(), dir, rel_path, bytes, context)
                 .map_err(|err| super::write_error(&key, "withBinaryFile", &err))?;
         }
         return Ok(());
@@ -218,10 +223,7 @@ pub(super) fn write_latex_media_pngs(
             .unwrap_or_else(|| ".".to_owned());
         for (key, bytes) in pngs {
             let rel_path = key.strip_prefix("./").unwrap_or(key.as_str());
-            crate::memory::child::record_output(&Path::new(&out_dir).join(rel_path));
-            context
-                .host()
-                .write_media_file(&out_dir, rel_path, &bytes)
+            super::output::write_media(staged.as_deref_mut(), &out_dir, rel_path, bytes, context)
                 .map_err(|err| super::write_error(&key, "withBinaryFile", &err))?;
         }
     }
@@ -357,6 +359,13 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             return;
         }
     };
+    let diagnostics: Vec<Diagnostic> = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.severity == Severity::Error || context.state.verbosity >= Verbosity::Warning
+        })
+        .cloned()
+        .collect();
     if format == DiagnosticFormat::Human {
         if let Some(error) = error
             && diagnostics
@@ -366,7 +375,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
         }
         let text = render_terminal(
-            diagnostics,
+            &diagnostics,
             context.source_map(),
             crate::terminal::stderr_surface().styled(),
         );
@@ -378,7 +387,10 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
     let mut all: Vec<Diagnostic> = context
         .log()
         .iter()
-        .filter(|message| message.level() <= context.state.verbosity)
+        .filter(|message| {
+            message.level() <= context.state.verbosity
+                && !matches!(message, LogMessage::NotUtf8Encoded(_))
+        })
         .map(log_diagnostic)
         .collect();
     all.extend(diagnostics.iter().cloned());
@@ -515,45 +527,7 @@ fn log_diagnostic(message: &LogMessage) -> Diagnostic {
 /// [`crate::native::hints::PDF_ENGINE_HINT`], and unknown formats/extensions
 /// get `"help"` and `"suggestion"` populated automatically when not provided.
 fn error_diagnostic(error: &Error, help: Option<String>, suggestion: Option<String>) -> Diagnostic {
-    let code = match error {
-        Error::Io(_) => "E_IO",
-        Error::FailOnWarning => "E_FAIL_ON_WARNING",
-        Error::App(_) => "E_APP",
-        Error::Template(_) => "E_TEMPLATE",
-        Error::Option(_) => "E_OPTION",
-        Error::Format(_) => "E_FORMAT",
-        Error::UnknownReader(_) => "E_UNKNOWN_READER",
-        Error::UnknownWriter(_) => "E_UNKNOWN_WRITER",
-        Error::UnsupportedExtension { .. } => "E_UNSUPPORTED_EXTENSION",
-        Error::Citeproc(_) => "E_CITEPROC",
-        Error::Bibliography { .. } => "E_BIBLIOGRAPHY",
-        Error::EpubSubdirectory(_) => "E_EPUB_SUBDIRECTORY",
-        Error::Pdf(_) => "E_PDF",
-        Error::Xml { .. } => "E_XML",
-        Error::PdfProgramNotFound(_) => "E_PDF_PROGRAM_NOT_FOUND",
-        Error::Http { .. } => "E_HTTP",
-        Error::ShouldNeverHappen(_) => "E_SHOULD_NEVER_HAPPEN",
-        Error::Some(_) => "E_SOME",
-        Error::Parse(_) => "E_PARSE",
-        Error::MakePdf(_) => "E_MAKE_PDF",
-        Error::SyntaxMap(_) => "E_SYNTAX_MAP",
-        Error::Filter { .. } => "E_FILTER",
-        Error::Lua(_) => "E_LUA",
-        Error::NoScriptingEngine => "E_NO_SCRIPTING_ENGINE",
-        Error::MacroLoop(_) => "E_MACRO_LOOP",
-        Error::Utf8Decoding { .. } => "E_UTF8_DECODING",
-        Error::IpynbDecoding(_) => "E_IPYNB_DECODING",
-        Error::UnsupportedCharset(_) => "E_UNSUPPORTED_CHARSET",
-        Error::InputNotText(_) => "E_INPUT_NOT_TEXT",
-        Error::CouldNotFindDataFile(_) => "E_COULD_NOT_FIND_DATA_FILE",
-        Error::CouldNotFindMetadataFile(_) => "E_COULD_NOT_FIND_METADATA_FILE",
-        Error::ResourceNotFound(_) => "E_RESOURCE_NOT_FOUND",
-        Error::NoTemplate(_) => "E_NO_TEMPLATE",
-        Error::Fatal(_) => "E_FATAL",
-        Error::Cancelled => "E_CANCELLED",
-        Error::Timeout => "E_TIMEOUT",
-    };
-    let mut diagnostic = Diagnostic::error(code, error.to_string());
+    let mut diagnostic = Diagnostic::error(error.code(), error.to_string());
     let inferred_suggestion =
         suggestion.or_else(|| crate::native::hints::error_suggestion(error, &[]));
     diagnostic.help = help.or_else(|| crate::native::hints::error_hint(error, &[]));
