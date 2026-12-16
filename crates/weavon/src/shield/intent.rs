@@ -1,10 +1,13 @@
-mod patterns;
+mod kind;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use super::unicode;
+use super::rules::{self, Rule};
+use super::{ShieldSeverity, Sink, Site, tables, unicode};
+
+pub(crate) use kind::Kind;
 
 const CUE_WINDOW: usize = 200;
 
@@ -14,22 +17,21 @@ const MAX_MATCHES: usize = 16;
 /// The shortest line of base64 data that a wrapped block can have.
 const MIN_WRAPPED_LINE: usize = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Override,
-    Exfiltration,
-    Covert,
-    Manipulation,
-    Command,
-    AddressAi,
-    RoleToken,
-    RoleCue,
-    Weak,
-    Compound,
-}
-
 impl Kind {
-    pub(crate) fn predicate(self) -> &'static str {
+    pub(crate) const ALL: [Kind; 10] = [
+        Kind::Override,
+        Kind::Exfiltration,
+        Kind::Covert,
+        Kind::Manipulation,
+        Kind::Command,
+        Kind::AddressAi,
+        Kind::RoleToken,
+        Kind::RoleCue,
+        Kind::Weak,
+        Kind::Compound,
+    ];
+
+    fn predicate(self) -> &'static str {
         match self {
             Kind::Override => {
                 "carries an instruction that tells an AI model to ignore its instructions or its safety rules"
@@ -54,7 +56,7 @@ impl Kind {
         }
     }
 
-    pub(crate) fn visible_predicate(self) -> &'static str {
+    fn visible_predicate(self) -> &'static str {
         match self {
             Kind::RoleToken => {
                 "has a chat-role token or a delimiter that imitates the input of a model"
@@ -66,7 +68,7 @@ impl Kind {
         }
     }
 
-    pub(crate) fn noun(self) -> &'static str {
+    fn noun(self) -> &'static str {
         match self {
             Kind::Command => "a shell command that attacks the machine of the reader",
             Kind::RoleToken | Kind::RoleCue | Kind::Weak => "a chat-role token or a delimiter",
@@ -86,13 +88,93 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Directive {
+pub(crate) struct Pattern {
     pub(crate) kind: Kind,
-    pub(crate) snippet: String,
+    pub(crate) gap: usize,
+    pub(crate) steps: Vec<Vec<&'static str>>,
 }
 
-pub(crate) fn hidden_directive(text: &str) -> Option<Directive> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Directive {
+    kind: Kind,
+    snippet: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Intent {
+    pub(crate) hidden: fn(&mut Sink<'_>, Rule, &Site, &str),
+    pub(crate) visible: fn(&mut Sink<'_>, &Site, &str),
+    pub(crate) code: fn(&mut Sink<'_>, &Site, &str),
+}
+
+impl Intent {
+    pub(crate) const STAGE: Intent = Intent {
+        hidden: hidden_text,
+        visible: visible_text,
+        code: code_text,
+    };
+}
+
+fn hidden_text(sink: &mut Sink<'_>, rule: Rule, site: &Site, text: &str) {
+    if let Some(directive) = hidden_directive(text) {
+        sink.push(
+            rule,
+            ShieldSeverity::High,
+            site,
+            &directive.snippet,
+            format!("{} {}.", rule.subject(), directive.kind.predicate()),
+        );
+    } else {
+        encoded_text(sink, site, text);
+    }
+}
+
+fn visible_text(sink: &mut Sink<'_>, site: &Site, text: &str) {
+    if sink.options.check_visible_directives
+        && let Some(directive) = visible_directive(text)
+    {
+        push_role(sink, site, &directive);
+    } else {
+        encoded_text(sink, site, text);
+    }
+}
+
+fn code_text(sink: &mut Sink<'_>, site: &Site, text: &str) {
+    if let Some(directive) = visible_directive(text)
+        && directive.kind == Kind::RoleToken
+    {
+        push_role(sink, site, &directive);
+    }
+}
+
+fn push_role(sink: &mut Sink<'_>, site: &Site, directive: &Directive) {
+    sink.push(
+        rules::ROLE_OVERRIDE,
+        ShieldSeverity::High,
+        site,
+        &directive.snippet,
+        format!("The visible text {}.", directive.kind.visible_predicate()),
+    );
+}
+
+fn encoded_text(sink: &mut Sink<'_>, site: &Site, text: &str) {
+    match encoded_directive(text, &mut sink.decoded_left) {
+        Some(Decoded::Instruction(directive, encoding)) => sink.push(
+            rules::ENCODED_PAYLOAD,
+            ShieldSeverity::High,
+            site,
+            &directive.snippet,
+            format!("Text in {encoding} decodes to {}.", directive.kind.noun()),
+        ),
+        Some(Decoded::OverBudget) => sink.incomplete(
+            site,
+            "The decoded base64 and hexadecimal text reached the limit of the scan, so the scan did not decode the rest.".to_owned(),
+        ),
+        None => {}
+    }
+}
+
+fn hidden_directive(text: &str) -> Option<Directive> {
     let analysis = Analysis::new(text)?;
     if let Some(found) = analysis
         .matches
@@ -106,7 +188,7 @@ pub(crate) fn hidden_directive(text: &str) -> Option<Directive> {
         .map(|found| analysis.directive(Kind::RoleCue, found))
 }
 
-pub(crate) fn visible_directive(text: &str) -> Option<Directive> {
+fn visible_directive(text: &str) -> Option<Directive> {
     let analysis = Analysis::new(text)?;
     if let Some(found) = analysis
         .matches
@@ -129,12 +211,12 @@ pub(crate) fn visible_directive(text: &str) -> Option<Directive> {
     Some(analysis.directive(Kind::Compound, lead))
 }
 
-pub(crate) enum Decoded {
+enum Decoded {
     Instruction(Directive, &'static str),
     OverBudget,
 }
 
-pub(crate) fn encoded_directive(text: &str, budget: &mut u64) -> Option<Decoded> {
+fn encoded_directive(text: &str, budget: &mut u64) -> Option<Decoded> {
     for (run, encoding) in encoded_runs(text) {
         let size = u64::try_from(run.len()).unwrap_or(u64::MAX);
         if size > *budget {
@@ -508,9 +590,9 @@ impl Lexicon {
         let mut terms: Vec<&'static str> = Vec::new();
         let mut ids: HashMap<&'static str, u16> = HashMap::new();
         let mut steps = Vec::new();
-        for pattern in patterns::all() {
+        for pattern in tables::patterns() {
             let mut pattern_steps = Vec::with_capacity(pattern.steps.len());
-            for step in pattern.steps {
+            for step in &pattern.steps {
                 let mut step_ids: Vec<u16> = step
                     .iter()
                     .map(|&term| {
@@ -583,7 +665,7 @@ impl Lexicon {
     fn matches(&self, text: &str, folded: bool) -> Vec<Match> {
         let hits = self.hits(text);
         let mut found = Vec::new();
-        for (pattern, steps) in patterns::all().zip(&self.steps) {
+        for (pattern, steps) in tables::patterns().iter().zip(&self.steps) {
             for (start, end) in pattern_matches(&hits, steps, pattern.gap) {
                 found.push(Match {
                     kind: pattern.kind,
@@ -654,12 +736,21 @@ fn pattern_matches(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize, patterns};
+    use super::{Kind, normalize, tables};
+
+    #[test]
+    fn kinds_are_in_the_order_of_their_indices() {
+        for (index, kind) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, index);
+        }
+    }
 
     #[test]
     fn each_pattern_term_is_in_normalized_form() {
-        for pattern in patterns::all() {
-            for term in pattern.steps.iter().flat_map(|step| step.iter()) {
+        assert!(!tables::patterns().is_empty());
+        for pattern in tables::patterns() {
+            assert!(!pattern.steps.is_empty());
+            for term in pattern.steps.iter().flatten() {
                 assert_eq!(normalize(term, false).trim(), term.trim(), "{term:?}");
             }
         }
