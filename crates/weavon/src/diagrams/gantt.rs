@@ -10,6 +10,11 @@ use super::source::strip_comment;
 use super::svg::{Anchor, FONT_SIZE, Svg, text_width};
 use super::theme::Theme;
 
+mod excludes;
+mod ticks;
+use excludes::Excludes;
+use ticks::{TickInterval, parse_tick_interval, tick_days};
+
 const ROW_H: f64 = 28.0;
 const SECTION_H: f64 = 26.0;
 const HEADER_H: f64 = 30.0;
@@ -49,6 +54,13 @@ enum DateOrder {
     Mdy,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Axis<'a> {
+    format: Option<&'a str>,
+    interval: Option<TickInterval>,
+    week_start: usize,
+}
+
 /// Parses a Mermaid `gantt` chart and renders it to SVG.
 pub(crate) fn render_gantt(
     body: &[(usize, &str)],
@@ -59,12 +71,15 @@ pub(crate) fn render_gantt(
     let mut title: Option<String> = None;
     let mut date_order = DateOrder::Ymd;
     let mut axis_format: Option<String> = None;
+    let mut tick_interval: Option<TickInterval> = None;
+    let mut week_start: usize = 0;
     let mut sections: Vec<String> = Vec::new();
     let mut current_section: Option<usize> = None;
     let mut tasks: Vec<Task> = Vec::new();
     let mut task_ends: Vec<(String, f64)> = Vec::new();
     let mut last_end: Option<f64> = None;
     let mut has_calendar_dates = false;
+    let mut excludes = Excludes::default();
 
     for &(line_number, raw_line) in body {
         let line = strip_comment(raw_line).trim();
@@ -110,8 +125,24 @@ pub(crate) fn render_gantt(
                 current_section = Some(sections.len() - 1);
                 continue;
             }
-            "excludes" | "todayMarker" | "tickInterval" | "weekday" | "weekend" | "accTitle"
-            | "accDescr" | "click" => continue,
+            "tickInterval" => {
+                tick_interval = Some(parse_tick_interval(rest).map_err(fail)?);
+                continue;
+            }
+            "weekday" => {
+                week_start = weekday_number(rest)
+                    .ok_or_else(|| fail(format!("unknown weekday '{rest}'").into()))?;
+                continue;
+            }
+            "excludes" => {
+                excludes.add(rest, date_order).map_err(fail)?;
+                continue;
+            }
+            "weekend" => {
+                excludes.set_weekend(rest).map_err(fail)?;
+                continue;
+            }
+            "todayMarker" | "accTitle" | "accDescr" | "click" => continue,
             _ => {}
         }
 
@@ -140,6 +171,7 @@ pub(crate) fn render_gantt(
             meta,
             current_section,
             date_order,
+            &excludes,
             &task_ends,
             last_end,
             &mut has_calendar_dates,
@@ -165,7 +197,11 @@ pub(crate) fn render_gantt(
         &sections,
         &tasks,
         has_calendar_dates,
-        axis_format.as_deref(),
+        Axis {
+            format: axis_format.as_deref(),
+            interval: tick_interval,
+            week_start,
+        },
         ids,
         theme,
     )
@@ -218,6 +254,7 @@ fn parse_task(
     meta: &str,
     section: Option<usize>,
     date_order: DateOrder,
+    excludes: &Excludes,
     task_ends: &[(String, f64)],
     last_end: Option<f64>,
     has_calendar_dates: &mut bool,
@@ -283,9 +320,9 @@ fn parse_task(
         }
         e.max(start_day + 0.5)
     } else if let Some(d) = duration {
-        start_day + d.max(0.25)
+        excludes.task_end(start_day, d.max(0.25))
     } else {
-        start_day + 1.0
+        excludes.task_end(start_day, 1.0)
     };
     if !start_day.is_finite()
         || !end_day.is_finite()
@@ -461,6 +498,16 @@ const WEEKDAY_NAMES: [&str; 7] = [
 
 const EPOCH_WEEKDAY: i64 = 4;
 
+fn weekday_number(name: &str) -> Option<usize> {
+    WEEKDAY_NAMES
+        .iter()
+        .position(|day| day.eq_ignore_ascii_case(name))
+}
+
+fn weekday_of(days: i64) -> usize {
+    ((days.rem_euclid(7) + EPOCH_WEEKDAY) % 7) as usize
+}
+
 const MIDNIGHT: &str = "12:00:00 AM";
 
 fn month_name(month: u32) -> &'static str {
@@ -505,7 +552,7 @@ fn format_tick_day(day: f64, is_calendar: bool, axis_format: Option<&str>) -> St
 
 pub(crate) fn format_axis_day(format: &str, days: i64) -> String {
     let (year, month, day) = civil_from_days(days);
-    let weekday = (days + EPOCH_WEEKDAY).rem_euclid(7) as usize;
+    let weekday = weekday_of(days);
     let monday_weekday = (weekday + 6) % 7;
     let day_of_year = days - days_from_civil(year, 1, 1) + 1;
     let mut out = String::with_capacity(format.len() + 8);
@@ -555,28 +602,12 @@ pub(crate) fn format_axis_day(format: &str, days: i64) -> String {
     out
 }
 
-fn pick_tick_step(span: f64) -> f64 {
-    const STEPS: &[f64] = &[
-        1.0, 2.0, 3.0, 5.0, 7.0, 14.0, 30.0, 60.0, 90.0, 180.0, 365.0,
-    ];
-    if !span.is_finite() || span <= 0.0 {
-        return 1.0;
-    }
-    let target = (span / 6.0).max(1.0);
-    for &s in STEPS {
-        if s >= target {
-            return s;
-        }
-    }
-    ((target / 365.0).ceil() * 365.0).max(365.0)
-}
-
 fn draw_gantt(
     title: Option<&str>,
     sections: &[String],
     tasks: &[Task],
     is_calendar: bool,
-    axis_format: Option<&str>,
+    axis: Axis<'_>,
     ids: &str,
     theme: &Theme,
 ) -> crate::StrResult<String> {
@@ -731,7 +762,7 @@ fn draw_gantt(
         }
     }
 
-    draw_ticks(&mut svg, &timeline, is_calendar, axis_format);
+    draw_ticks(&mut svg, &timeline, is_calendar, axis);
 
     // Left sidebar divider & outer border.
     svg.line_styled(
@@ -780,7 +811,7 @@ impl Timeline {
     }
 }
 
-fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format: Option<&str>) {
+fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis: Axis<'_>) {
     let theme = svg.theme();
     let &Timeline {
         min_day,
@@ -793,15 +824,13 @@ fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format
         grid_bottom,
         ..
     } = timeline;
-    let step = pick_tick_step(span);
-    let first_tick = (min_day / step).ceil() * step;
-    let mut tick = first_tick;
-    let mut tick_count = 0usize;
     let mut prev_label_right = label_col_w;
-    while tick <= max_day + 1e-6 && tick_count < 32 {
+    let ticks = tick_days(min_day, max_day, span, axis.interval, axis.week_start);
+    for (tick_count, day) in ticks.into_iter().enumerate() {
+        let tick = day as f64;
         let x = timeline.day_to_x(tick);
         svg.line_styled((x, grid_top), (x, grid_bottom), theme.grid, false);
-        let text = format_tick_day(tick, is_calendar, axis_format);
+        let text = format_tick_day(tick, is_calendar, axis.format);
         let label_w = text_width(&text) * (AXIS_FONT / FONT_SIZE);
         let (label_x, anchor, left, right) = if x - label_w / 2.0 < label_col_w + 4.0 {
             let start = label_col_w + 4.0;
@@ -825,8 +854,6 @@ fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format
             );
             prev_label_right = right;
         }
-        tick += step;
-        tick_count += 1;
     }
 }
 
